@@ -1,0 +1,94 @@
+# BB84 Channel Simulator
+
+Simulator sinh các click BB84 theo batch cho Alice và Bob. Xác suất phát hiện hiệu dụng quyết định số xung cần để thu một batch. Đồng hồ mô phỏng tính từ số xung, nên có thể chạy hết phiên mà không chờ theo thời gian thực.
+
+## Cài đặt và chạy
+
+Yêu cầu Python 3.10 trở lên. Các lệnh dưới đây dùng Python 3.12, phiên bản đã chạy kiểm thử. Dependency được khai báo trong `pyproject.toml` và pip chọn phiên bản tương thích với Python trong môi trường ảo. Chạy từ thư mục gốc của repository.
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e '.[test,notebook]'
+python -m pytest
+python examples/simulate.py configs/default.json
+```
+
+Với [cấu hình mặc định](configs/default.json), tốc độ danh định là 162.281,45 click/s, mỗi batch có 1.024 click trên 631.002 xung, kéo dài 6,31002 ms và có GC step bằng 616. Phiên 5 s trả về 792 batch đầy đủ, tổng cộng 811.008 click. Batch cuối đến tại 4,99753584 s.
+
+## Notebook
+
+Sau khi cài nhóm `notebook` bằng lệnh trên, mở JupyterLab từ thư mục gốc trong môi trường ảo đang kích hoạt.
+
+```bash
+jupyter lab notebooks/01_channel_simulator.ipynb
+```
+
+Chọn kernel Python của môi trường ảo và chạy lần lượt bằng **Shift+Enter**, hoặc chọn **Run → Run All Cells**. Notebook đầu tiên kiểm tra timing, phân phối click, tám profile QBER và khả năng tái lập. Notebook 02–07 giữ chỗ cho các giai đoạn sau.
+
+## Dữ liệu và đồng hồ mô phỏng
+
+```python
+from qkd_sim import ChannelSimulator, SimulationConfig
+
+config = SimulationConfig.from_json("configs/default.json")
+for batch in ChannelSimulator(config):
+    alice_batch = batch.alice
+    bob_batch = batch.bob
+    validation_data = batch.ground_truth  # Dùng để kiểm chứng offline.
+```
+
+Mỗi `ClickBatch` của một bên chứa mảng `bit` và `basis` của bên đó cùng metadata thời gian. `timing.gate_counter[i]` và `timing.timestamp_s[i]` định danh click ở cùng vị trí. Hai bên dùng chung metadata thời gian công khai và có mảng bit/basis riêng. Khi tích hợp tầng tiếp theo, chuyển trực tiếp từng `ClickBatch` cho bên tương ứng. `SimulatedBatch` là đầu ra nội bộ của simulator, còn `ground_truth` chứa xác suất lỗi đã cấu hình và các lần flip đã sinh.
+
+| Đại lượng | Quy tắc |
+| --- | --- |
+| Số xung mỗi batch | `batch_pulse_count = round(batch_size / detection_probability)`. Khi đúng nửa đơn vị, làm tròn lên theo Rust `f64::round` trên đầu vào dương. |
+| Thời lượng batch | `batch_duration_s = batch_pulse_count / pulse_rate_hz`. |
+| Bước GC nội batch | `gc_step = max(1, batch_pulse_count // batch_size)`. |
+| GC đầu batch | `base_gc = batch_index * batch_pulse_count`, với batch đầu ở GC 0. |
+| Timestamp click thứ `i` | `(base_gc + i * gc_step) / pulse_rate_hz`, với `i` tính từ 0. |
+| Thời điểm bắt đầu batch | `base_gc / pulse_rate_hz`. |
+| Thời điểm batch đến | `(base_gc + batch_pulse_count) / pulse_rate_hz`. Có thể dùng batch khi thời điểm này nằm trong thời lượng mô phỏng, kể cả bằng đúng giới hạn. |
+
+Khoảng cách GC từ click cuối của một batch tới click đầu batch sau bằng `gc_step + batch_pulse_count % batch_size`. Số dư thuộc về cửa sổ thu của batch trước. Vị trí click được bố trí đều trong mỗi batch. `detection_probability` nằm trong `(0, 1]` và điều khiển tốc độ trung bình, với số click cố định cho mỗi batch.
+
+## Quy ước bit và basis
+
+Alice chọn bit và basis độc lập, đồng đều. Bob chọn basis đồng đều. Kết quả lý tưởng của Bob bằng bit của Alice khi trùng basis và là bit ngẫu nhiên độc lập khi khác basis. Simulator áp dụng một phép thử Bernoulli với xác suất QBER của từng click để lật bit Bob.
+
+Simulator dùng basis đã giải mã `0 = Z`, `1 = X`. Bảng dưới đối chiếu với decoder QLine được repository cũ sử dụng, giúp giữ đúng ngữ nghĩa khi tích hợp. Kết quả Bob đã giải mã là `GCR_result ^ flip`. Giao diện Python lưu trực tiếp bit Bob đã giải mã để thuật toán sau này có thể dùng chung quy ước bit/basis cho cả hai bên. [Decoder QLine](https://github.com/Veriqloud/applications_on_qline/blob/d370ea3caf97f7f8f9a0145fb741f3a4eedf43ae/Q_digital_signatures/helpers/utils.py#L607) · [Bảng decoder trong repository cũ](https://github.com/NgocDungK68/qkd-veriqloud-simulation/blob/7fd21cefa90101b968977cfcf6a0a4401587afe5/qline_sim/post_processing/sifting.py)
+
+| State index | Alice `(bit, basis)` | Bob `(flip, basis)` |
+| --- | --- | --- |
+| 0 | (0, X) | (0, Z) |
+| 1 | (1, Z) | (1, X) |
+| 2 | (0, Z) | (0, X) |
+| 3 | (1, X) | (1, Z) |
+
+## QBER theo thời gian
+
+Đặt một object `qber_profile` trong JSON. Tên trường `type` chọn profile và giá trị tên chấp nhận cả chữ hoa lẫn chữ thường. Các tham số dưới đây dùng tên từ repository cũ. `update_interval_s` là tham số mới và cần khai báo với Uniform hoặc Gaussian. Mặc định dùng Fixed 0,02 từ bộ kịch bản cũ. [Cấu hình kịch bản cũ](https://github.com/NgocDungK68/qkd-veriqloud-simulation/blob/7fd21cefa90101b968977cfcf6a0a4401587afe5/qline_sim/profiles.json)
+
+| Profile | Các trường ngoài `type` | Quy luật |
+| --- | --- | --- |
+| Fixed | `value` | Xác suất cố định. |
+| Uniform | `min`, `max`, `update_interval_s` | Một mẫu Uniform cho mỗi khoảng cập nhật. |
+| Gaussian | `mean`, `std_dev`, `update_interval_s` | Một mẫu chuẩn cho mỗi khoảng cập nhật, giới hạn kết quả vào [0, 1]. |
+| Drift | `initial`, `slope_per_s` | Tuyến tính theo thời gian, giới hạn vào [0, 1]. |
+| Sinusoidal | `mean`, `amplitude`, `period_s` | Dao động sin, khởi đầu tại giá trị trung bình, giới hạn vào [0, 1]. |
+| Burst | `baseline`, `peak`, `start_s`, `duration_s` | Dùng `peak` từ `start_s` đến trước `start_s + duration_s`. |
+| Step | `before`, `after`, `at_s` | Dùng `after` từ `at_s` trở đi. |
+| CSV | `file` | Đọc header `time_s,qber` với mốc tăng nghiêm ngặt. Giữ giá trị gần nhất về phía trước trong mỗi khoảng. Trước mốc đầu dùng giá trị đầu và sau mốc cuối giữ giá trị cuối. |
+
+Ví dụ cấu hình Uniform dùng `{"type": "Uniform", "min": 0.01, "max": 0.08, "update_interval_s": 0.25}`. Lịch cập nhật bắt đầu tại 0 s. Mỗi khoảng có một mẫu xác định bởi seed và chỉ số khoảng, độc lập với thứ tự truy vấn, batch size và luồng RNG của kênh. Đường dẫn CSV tương đối tính từ thư mục của file JSON.
+
+`config.profile(t)` nhận một timestamp hoặc mảng timestamp. Simulator gọi profile trên timestamp của từng click. Configured QBER là xác suất lật bit. Ví dụ dòng lệnh đối chiếu tỷ lệ lỗi quan sát được trên toàn bộ click trùng basis để kiểm chứng offline.
+
+## Đối chiếu VeriQloud
+
+Toàn bộ mã chạy của phiên bản này là Python và NumPy. Các crate Rust và giao diện FIFO được tham khảo để giữ ngữ nghĩa. Trong các repository đã xem, chưa xác minh được API Python import trực tiếp cho `QkdBatch` và bộ sinh correlation.
+
+- **`hw_sim`**. Đã đọc `master` trên GitHub ở `96456cfabc7d060a7db233b6fe0686cf3a37aeed` và đối chiếu với bản local `0a6ff0dd8d8f60e5e7fcf271518aa627bb404885`. `QkdBatch` giữ `base_gc`, `gc_step`, hai mảng state index, kết quả đo bit-packed và cờ decoy. `generate_correlation_batch` sinh setting, tính xác suất đo theo bảng góc rồi áp dụng ngưỡng QBER kiểu `u16`. `generate_batch` gắn GC theo xung và có thể đợi tới thời điểm phát batch. Các công thức Python giữ cơ chế GC theo xung, với offset phiên bằng 0 và thời gian đến tính theo đồng hồ mô phỏng. [Commit master](https://github.com/Veriqloud/hw_sim/commit/96456cfabc7d060a7db233b6fe0686cf3a37aeed) · [QkdBatch](https://github.com/Veriqloud/hw_sim/blob/96456cfabc7d060a7db233b6fe0686cf3a37aeed/sim_lib/src/simulation/batches.rs) · [Correlation và timing](https://github.com/Veriqloud/hw_sim/blob/96456cfabc7d060a7db233b6fe0686cf3a37aeed/sim_lib/src/simulation/mod.rs)
+- **`kiwi_hw_control`**. Đã đọc `master` ở `e7cb8e15342779c1ca40b7f06b22f58b6273041e`. `gc/src/hw.rs` tách GC và result từ bản ghi GCR, với buffer đọc tối đa 256 click ở commit này. Demo cũ sửa giới hạn đọc lên 1.024 để khớp batch simulator. Python dùng `batch_size` cấu hình được và trả các cột NumPy trong bộ nhớ. [Commit master](https://github.com/Veriqloud/kiwi_hw_control/commit/e7cb8e15342779c1ca40b7f06b22f58b6273041e) · [GC/GCR reader](https://github.com/Veriqloud/kiwi_hw_control/blob/e7cb8e15342779c1ca40b7f06b22f58b6273041e/gc/src/hw.rs)
+- **Repository cũ**. Đã đọc `7fd21cefa90101b968977cfcf6a0a4401587afe5`. `qline_sim/setup.sh` chọn đúng hai commit master nêu trên và áp dụng `hw_sim.patch`. Các gitlink ở root trỏ tới `hw_sim` `d284b4677bc254301d6cb8efcb10cf389e7e1fff` và `kiwi_hw_control` `45088cc331a6926c190a188622b0cb2dd180fc48`. Bản `hw_sim` theo gitlink cũ tăng GC theo số sự kiện và tính thời gian đợi theo `event_count * pulse_distance / eta`. Demo `qline_sim` dùng bản theo setup script, lấy một giá trị QBER cấu hình ở đầu mỗi batch. Python triển khai lại tám quy luật theo thời gian, cùng phép đo BB84 lý tưởng và phép thử Bernoulli số thực. RNG NumPy được seed riêng cho kênh và QBER, nên mục tiêu tương thích là ngữ nghĩa dữ liệu và công thức thời gian. [Commit cũ](https://github.com/NgocDungK68/qkd-veriqloud-simulation/commit/7fd21cefa90101b968977cfcf6a0a4401587afe5) · [Setup script](https://github.com/NgocDungK68/qkd-veriqloud-simulation/blob/7fd21cefa90101b968977cfcf6a0a4401587afe5/qline_sim/setup.sh) · [Patch cũ](https://github.com/NgocDungK68/qkd-veriqloud-simulation/blob/7fd21cefa90101b968977cfcf6a0a4401587afe5/qline_sim/hw_sim.patch) · [Simulator theo gitlink](https://github.com/Veriqloud/hw_sim/blob/d284b4677bc254301d6cb8efcb10cf389e7e1fff/simulator/src/backend/simulation/mod.rs)

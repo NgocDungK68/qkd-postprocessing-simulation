@@ -1,0 +1,8 @@
+{
+  "pulse_rate_hz": 100000000,
+  "detection_probability": 0.0016228145,
+  "batch_size": 1024,
+  "simulation_duration_s": 5,
+  "random_seed": 42,
+  "qber_profile": {"type": "Fixed", "value": 0.02}
+}
