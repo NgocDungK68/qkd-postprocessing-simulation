@@ -1,6 +1,7 @@
 """Columnar click data and the two parties' batch payloads."""
 
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
+from math import isfinite
 
 import numpy as np
 from numpy.typing import NDArray
@@ -12,6 +13,22 @@ class ClickTiming:
 
     gate_counter: NDArray[np.int64]
     timestamp_s: NDArray[np.float64]
+    _validate: InitVar[bool] = True
+
+    def __post_init__(self, _validate: bool) -> None:
+        if not _validate:
+            return
+        gc, times = self.gate_counter, self.timestamp_s
+        if gc.ndim != 1 or times.ndim != 1 or gc.shape != times.shape:
+            raise ValueError("Gate counter and timestamp must be equally sized 1-D arrays")
+        if gc.dtype.kind not in "iu" or np.any(gc < 0) or np.any(gc[1:] <= gc[:-1]):
+            raise ValueError("Gate counters must be non-negative integers and strictly increasing")
+        if (
+            times.dtype.kind not in "fiu"
+            or not np.all(np.isfinite(times) & (times >= 0))
+            or np.any(times[1:] <= times[:-1])
+        ):
+            raise ValueError("Timestamps must be finite, non-negative and strictly increasing")
 
 
 @dataclass(frozen=True, eq=False)
@@ -24,6 +41,22 @@ class ClickBatch:
     timing: ClickTiming
     bit: NDArray[np.uint8]
     basis: NDArray[np.uint8]
+    _validate: InitVar[bool] = True
+
+    def __post_init__(self, _validate: bool) -> None:
+        if not _validate:
+            return
+        times = self.timing.timestamp_s
+        if self.bit.shape != times.shape or self.basis.shape != times.shape:
+            raise ValueError("Bit, basis and timing must be equally sized 1-D arrays")
+        for name, values in (("Bit", self.bit), ("Basis", self.basis)):
+            if not np.all((values == 0) | (values == 1)):
+                raise ValueError(f"{name} must contain only 0 or 1")
+        start, arrival = self.start_time_s, self.arrival_time_s
+        if not (isfinite(start) and isfinite(arrival) and 0 <= start < arrival):
+            raise ValueError("Batch time window must be finite, non-negative and non-empty")
+        if times.size and (times[0] < start or times[-1] >= arrival):
+            raise ValueError("Click timestamps must be within [batch start, batch arrival)")
 
 
 @dataclass(frozen=True, eq=False)

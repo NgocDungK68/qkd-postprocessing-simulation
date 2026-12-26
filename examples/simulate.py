@@ -12,7 +12,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     default_config = Path(__file__).resolve().parents[1] / "configs" / "default.json"
     parser.add_argument("config", type=Path, nargs="?", default=default_config)
-    config = SimulationConfig.from_json(parser.parse_args().config)
+    parser.add_argument("--profile", type=Path, help="Override the QBER profile with a JSON file")
+    args = parser.parse_args()
+    config = SimulationConfig.from_json(args.config)
+    if args.profile is not None:
+        config = config.with_qber_profile(args.profile)
     channel = ChannelSimulator(config)
 
     batches = clicks = matched = errors = 0
@@ -27,7 +31,9 @@ def main() -> None:
         probability_sum += float(np.sum(batch.ground_truth.configured_qber[same_basis]))
         last_arrival = alice.arrival_time_s
 
-    print(f"Nominal click rate: {config.pulse_rate_hz * config.detection_probability:,.2f} clicks/s")
+    print(
+        f"Nominal click rate: {config.pulse_rate_hz * config.detection_probability:,.2f} clicks/s"
+    )
     print(f"Batch size: {config.batch_size} clicks")
     print(f"Batch pulse count: {channel.batch_pulse_count}")
     print(f"Batch duration: {channel.batch_duration_s * 1000:.8g} ms")

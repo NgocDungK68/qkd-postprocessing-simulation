@@ -1,7 +1,7 @@
 """Fixed-size BB84 detection batches driven by a simulation clock."""
 
 from collections.abc import Iterator
-from math import isfinite, modf
+from math import isfinite, modf, ulp
 
 import numpy as np
 
@@ -22,6 +22,14 @@ class ChannelSimulator:
         self.batch_pulse_count = int(integral) + int(fraction >= 0.5)
         self.batch_duration_s = self.batch_pulse_count / config.pulse_rate_hz
         self.gc_step = max(1, self.batch_pulse_count // config.batch_size)
+        # Beyond this precision, even successive valid GCs can share a float timestamp.
+        if self.batch_duration_s <= config.simulation_duration_s and (
+            self.gc_step <= ulp(config.simulation_duration_s * config.pulse_rate_hz)
+            or self.gc_step / config.pulse_rate_hz <= ulp(config.simulation_duration_s)
+        ):
+            raise ValueError(
+                "Simulation horizon is too large to represent distinct click timestamps"
+            )
 
     def __iter__(self) -> Iterator[SimulatedBatch]:
         """Start a reproducible session at pulse zero and yield complete batches."""
@@ -53,12 +61,31 @@ class ChannelSimulator:
             flipped = draws[:, 4] < qber
             bob_bit = ideal_bob ^ flipped
 
-            for column in (alice_bit, alice_basis, bob_basis, bob_bit,
-                           gate_counter, timestamp, qber, flipped):
+            for column in (
+                alice_bit,
+                alice_basis,
+                bob_basis,
+                bob_bit,
+                gate_counter,
+                timestamp,
+                qber,
+                flipped,
+            ):
                 column.setflags(write=False)
-            timing = ClickTiming(gate_counter, timestamp)
-            alice = ClickBatch(batch_index, start_time, arrival_time, timing, alice_bit, alice_basis)
-            bob = ClickBatch(batch_index, start_time, arrival_time, timing, bob_bit, bob_basis)
+            # All columns share the generated grid. Validate external data at construction.
+            timing = ClickTiming(gate_counter, timestamp, _validate=False)
+            alice = ClickBatch(
+                batch_index,
+                start_time,
+                arrival_time,
+                timing,
+                alice_bit,
+                alice_basis,
+                _validate=False,
+            )
+            bob = ClickBatch(
+                batch_index, start_time, arrival_time, timing, bob_bit, bob_basis, _validate=False
+            )
             yield SimulatedBatch(alice, bob, SimulatorGroundTruth(qber, flipped))
 
             base_gc = next_gc

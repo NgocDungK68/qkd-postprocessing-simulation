@@ -1,10 +1,11 @@
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from qkd_sim import ChannelSimulator, SimulationConfig
+from qkd_sim import ChannelSimulator, ClickBatch, ClickTiming, SimulationConfig
 
 
 def test_default_batch_timing_and_count():
@@ -67,8 +68,12 @@ def test_reproducible_and_party_columns_are_independent():
             assert p1.bit.base is None
             assert p1.basis.base is None
             assert not p1.bit.flags.writeable
-        np.testing.assert_array_equal(first.ground_truth.configured_qber, second.ground_truth.configured_qber)
-        np.testing.assert_array_equal(first.ground_truth.bit_flipped, second.ground_truth.bit_flipped)
+        np.testing.assert_array_equal(
+            first.ground_truth.configured_qber, second.ground_truth.configured_qber
+        )
+        np.testing.assert_array_equal(
+            first.ground_truth.bit_flipped, second.ground_truth.bit_flipped
+        )
 
     no_noise = ChannelSimulator(replace(config, qber_profile={"type": "Fixed", "value": 0}))
     original, noiseless = next(iter(channel)), next(iter(no_noise))
@@ -100,7 +105,10 @@ def test_bb84_statistics(qber):
 
 def test_time_profile_updates_within_batch_and_across_batch_sizes():
     config = SimulationConfig(
-        pulse_rate_hz=10, detection_probability=1, simulation_duration_s=1, batch_size=10,
+        pulse_rate_hz=10,
+        detection_probability=1,
+        simulation_duration_s=1,
+        batch_size=10,
         qber_profile={"type": "Step", "before": 0, "after": 1, "at_s": 0.4},
     )
     batch = next(iter(ChannelSimulator(config)))
@@ -108,7 +116,9 @@ def test_time_profile_updates_within_batch_and_across_batch_sizes():
     np.testing.assert_array_equal(batch.ground_truth.configured_qber, expected)
     np.testing.assert_array_equal(batch.ground_truth.bit_flipped, expected)
     split = list(ChannelSimulator(replace(config, batch_size=2)))
-    np.testing.assert_array_equal(np.concatenate([b.ground_truth.configured_qber for b in split]), expected)
+    np.testing.assert_array_equal(
+        np.concatenate([b.ground_truth.configured_qber for b in split]), expected
+    )
     np.testing.assert_array_equal(np.concatenate([b.bob.bit for b in split]), batch.bob.bit)
 
 
@@ -120,11 +130,113 @@ def test_config_loads_csv_relative_to_json(tmp_path):
     assert np.all(batch.ground_truth.configured_qber == 0.23)
 
 
-@pytest.mark.parametrize("fields", [
-    {"pulse_rate_hz": 0}, {"detection_probability": 0}, {"detection_probability": 1.1},
-    {"batch_size": 0}, {"batch_size": 2.0}, {"simulation_duration_s": -1},
-    {"random_seed": True}, {"qber_profile": {"type": "Uniform", "min": 0, "max": 1}},
-])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"pulse_rate_hz": 0},
+        {"detection_probability": 0},
+        {"detection_probability": 1.1},
+        {"batch_size": 0},
+        {"batch_size": 2.0},
+        {"simulation_duration_s": -1},
+        {"random_seed": True},
+        {"qber_profile": {"type": "Uniform", "min": 0, "max": 1}},
+    ],
+)
 def test_invalid_config(fields):
     with pytest.raises(ValueError):
         SimulationConfig(**fields)
+
+
+def test_replacing_file_config_preserves_csv_directory(tmp_path, monkeypatch):
+    profile_dir = tmp_path / "profiles"
+    profile_dir.mkdir()
+    (profile_dir / "trace.csv").write_text("time_s,qber\n0,0.23\n")
+    (profile_dir / "csv.json").write_text('{"type": "CSV", "file": "trace.csv"}')
+    (tmp_path / "run.json").write_text('{"qber_profile": "profiles/csv.json"}')
+    monkeypatch.chdir(tmp_path)
+    original = SimulationConfig.from_json("run.json")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    changed = replace(original, random_seed=original.random_seed + 1)
+    batch = next(iter(ChannelSimulator(changed)))
+    assert changed.base_dir == profile_dir
+    assert np.all(batch.ground_truth.configured_qber == 0.23)
+
+
+def test_shared_defaults_and_step_crossing():
+    configs = Path(__file__).resolve().parents[1] / "configs"
+    default = SimulationConfig.from_json(configs / "default.json")
+    assert replace(default, base_dir=SimulationConfig().base_dir) == SimulationConfig()
+    step = default.with_qber_profile(configs / "profiles" / "step.json")
+    step = replace(
+        step,
+        simulation_duration_s=0.013,
+        qber_profile={**step.qber_profile, "at_s": 0.010, "after": 0.08},
+    )
+    first, second = ChannelSimulator(step)
+    assert np.all(first.ground_truth.configured_qber == 0.02)
+    assert np.count_nonzero(second.ground_truth.configured_qber == 0.02) == 600
+    assert np.count_nonzero(second.ground_truth.configured_qber == 0.08) == 424
+
+
+@pytest.mark.parametrize(
+    ("gc", "times"),
+    [
+        ([0, 1], [0]),
+        ([0, 0], [0, 1]),
+        ([1, 0], [0, 1]),
+        ([-1, 0], [0, 1]),
+        ([0, 1], [0.1, 0.1]),
+        ([0, 1], [0.2, 0.1]),
+        ([0, 1], [0.1, np.nan]),
+        ([[0, 1]], [[0.1, 0.2]]),
+    ],
+)
+def test_click_timing_rejects_invalid_columns(gc, times):
+    with pytest.raises(ValueError):
+        ClickTiming(np.asarray(gc), np.asarray(times, dtype=float))
+
+
+@pytest.mark.parametrize(
+    ("bit", "basis", "start", "arrival"),
+    [
+        ([0], [0, 1], 0.0, 1.0),
+        ([0, 2], [0, 1], 0.0, 1.0),
+        ([0, 1], [0, -1], 0.0, 1.0),
+        ([0, 1], [0, 1], 0.2, 1.0),
+        ([0, 1], [0, 1], 0.0, 0.2),
+        ([0, 1], [0, 1], 0.0, np.inf),
+    ],
+)
+def test_click_batch_rejects_invalid_payload(bit, basis, start, arrival):
+    timing = ClickTiming(np.array([0, 1]), np.array([0.1, 0.2]))
+    with pytest.raises(ValueError):
+        ClickBatch(0, start, arrival, timing, np.asarray(bit), np.asarray(basis))
+
+
+def test_stochastic_profile_at_shared_timestamps_across_batch_sizes():
+    config = SimulationConfig(
+        pulse_rate_hz=10_000,
+        detection_probability=1,
+        simulation_duration_s=1,
+        batch_size=1_000,
+        qber_profile={"type": "Uniform", "min": 0.01, "max": 0.08, "update_interval_s": 0.25},
+    )
+    whole = ChannelSimulator(config)
+    split = ChannelSimulator(replace(config, batch_size=125))
+    np.testing.assert_array_equal(
+        np.concatenate([b.ground_truth.configured_qber for b in whole]),
+        np.concatenate([b.ground_truth.configured_qber for b in split]),
+    )
+
+
+def test_rejects_horizon_that_cannot_preserve_click_timestamp_order():
+    config = SimulationConfig(
+        pulse_rate_hz=1,
+        detection_probability=1,
+        simulation_duration_s=float(2**53),
+    )
+    with pytest.raises(ValueError, match="distinct click timestamps"):
+        ChannelSimulator(config)

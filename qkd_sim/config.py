@@ -1,7 +1,7 @@
 """Simulator configuration and JSON loading."""
 
 import json
-from dataclasses import InitVar, dataclass, field
+from dataclasses import dataclass, field, replace
 from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
@@ -10,6 +10,14 @@ from typing import Mapping
 import numpy as np
 
 from .qber import QberProfile, make_qber_profile
+
+
+def _read_json_object(path: Path) -> dict[str, object]:
+    with path.open(encoding="utf-8") as stream:
+        settings = json.load(stream)
+    if not isinstance(settings, dict):
+        raise ValueError(f"Expected a JSON object in {path}")
+    return settings
 
 
 @dataclass(frozen=True)
@@ -24,13 +32,17 @@ class SimulationConfig:
     qber_profile: Mapping[str, object] = field(
         default_factory=lambda: {"type": "Fixed", "value": 0.02}
     )
-    base_dir: InitVar[Path] = Path(".")
+    base_dir: Path = field(default=Path("."), repr=False)
     profile: QberProfile = field(init=False, repr=False, compare=False)
 
-    def __post_init__(self, base_dir: Path) -> None:
+    def __post_init__(self) -> None:
         for name in ("pulse_rate_hz", "detection_probability", "simulation_duration_s"):
             value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not isfinite(value)
+            ):
                 raise ValueError(f"{name} must be a finite number")
         if self.pulse_rate_hz <= 0:
             raise ValueError("pulse_rate_hz must be positive")
@@ -46,22 +58,36 @@ class SimulationConfig:
             raise ValueError("Simulation horizon exceeds the int64 gate counter range")
 
         seed = np.random.SeedSequence(self.random_seed, spawn_key=(1,))
+        base_dir = Path(self.base_dir).resolve()
         profile = make_qber_profile(self.qber_profile, seed=seed, base_dir=base_dir)
+        object.__setattr__(self, "base_dir", base_dir)
         object.__setattr__(self, "qber_profile", MappingProxyType(dict(self.qber_profile)))
         object.__setattr__(self, "profile", profile)
 
     @classmethod
     def from_json(cls, path: str | Path) -> "SimulationConfig":
-        """Read a configuration, resolving CSV paths against the JSON file."""
-        path = Path(path)
-        with path.open(encoding="utf-8") as stream:
-            settings = json.load(stream)
-        if not isinstance(settings, dict):
-            raise ValueError("Simulator configuration must be a JSON object")
+        """Load settings and resolve profile and trace paths against their containing file."""
+        path = Path(path).absolute()
+        settings = _read_json_object(path)
         unknown = settings.keys() - {
-            "pulse_rate_hz", "detection_probability", "batch_size",
-            "simulation_duration_s", "random_seed", "qber_profile",
+            "pulse_rate_hz",
+            "detection_probability",
+            "batch_size",
+            "simulation_duration_s",
+            "random_seed",
+            "qber_profile",
         }
         if unknown:
             raise ValueError(f"Unknown simulator fields: {', '.join(sorted(unknown))}")
-        return cls(**settings, base_dir=path.parent)
+        base_dir = path.parent
+        profile_path = settings.get("qber_profile")
+        if isinstance(profile_path, str):
+            profile_file = base_dir / profile_path
+            settings["qber_profile"] = _read_json_object(profile_file)
+            base_dir = profile_file.parent
+        return cls(**settings, base_dir=base_dir)
+
+    def with_qber_profile(self, path: str | Path) -> "SimulationConfig":
+        """Return a config using a standalone profile file and its CSV directory."""
+        path = Path(path).absolute()
+        return replace(self, qber_profile=_read_json_object(path), base_dir=path.parent)

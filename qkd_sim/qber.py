@@ -70,9 +70,7 @@ def _interval_profile(
         # This keeps 0.3 in interval 3 of a 0.1 s schedule and its predecessor in 2.
         safe_ratio = np.minimum(intervals, 2.0**52)
         nearest = np.rint(safe_ratio)
-        exact = (safe_ratio >= 2.0**52) | (
-            np.abs(safe_ratio - nearest) <= 2 * np.spacing(nearest)
-        )
+        exact = (safe_ratio >= 2.0**52) | (np.abs(safe_ratio - nearest) <= 2 * np.spacing(nearest))
         regular_indices, inverse = np.unique(np.floor(intervals[~exact]), return_inverse=True)
         regular_values = np.fromiter((sample(int(i)) for i in regular_indices), dtype=np.float64)
         values = np.empty_like(flat_times)
@@ -142,7 +140,9 @@ def make_qber_profile(
             return QberProfile(lambda times: np.full_like(times, value))
         case "uniform" | "gaussian":
             interval = positive("update_interval_s")
-            sequence = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+            sequence = (
+                seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+            )
             if kind == "uniform":
                 low = probability("min")
                 high = number("max", low, 1)
@@ -153,6 +153,7 @@ def make_qber_profile(
         case "drift":
             initial = probability("initial")
             slope = number("slope_per_s")
+
             def drift(times: FloatArray) -> FloatArray:
                 with np.errstate(over="ignore"):
                     return initial + slope * times

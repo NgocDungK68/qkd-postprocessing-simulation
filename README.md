@@ -10,12 +10,33 @@ Yêu cầu Python 3.10 trở lên. Các lệnh dưới đây dùng Python 3.12, 
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install -e '.[test,notebook]'
+python -m pip install -e '.[test,dev,notebook]'
 python -m pytest
+ruff check .
+ruff format --check .
 python examples/simulate.py configs/default.json
 ```
 
 Với [cấu hình mặc định](configs/default.json), tốc độ danh định là 162.281,45 click/s, mỗi batch có 1.024 click trên 631.002 xung, kéo dài 6,31002 ms và có GC step bằng 616. Phiên 5 s trả về 792 batch đầy đủ, tổng cộng 811.008 click. Batch cuối đến tại 4,99753584 s.
+
+## Cấu trúc và cấu hình
+
+| Đường dẫn | Nội dung |
+| --- | --- |
+| `configs/default.json` | Cấu hình chạy mặc định, tham chiếu profile Fixed. |
+| `configs/profiles/` | Tám profile JSON và trace CSV mẫu. |
+| `qkd_sim/` | Cấu hình, bộ sinh batch, model dữ liệu và các hàm QBER. |
+| `examples/simulate.py` | Chạy mô phỏng và in thống kê offline. |
+| `notebooks/` | Notebook 01 kiểm chứng simulator và các notebook dành cho giai đoạn sau. |
+| `tests/` | Kiểm thử simulator, cấu hình, hợp đồng dữ liệu và profile. |
+
+Để tạo thí nghiệm mới, sao chép `default.json` trong `configs/` và chỉnh `random_seed`, `batch_size`, `pulse_rate_hz`, `detection_probability` hoặc `simulation_duration_s`. Trường `qber_profile` nhận đường dẫn profile JSON hoặc một object inline. Đường dẫn profile tương đối tính từ file cấu hình chính. Trường `file` của profile CSV tính từ thư mục của file JSON khai báo nó. CSV tiếp tục hoạt động sau khi đổi working directory hoặc thay seed bằng `dataclasses.replace`.
+
+```bash
+python examples/simulate.py configs/default.json --profile configs/profiles/gaussian.json
+```
+
+Trong Python, dùng `SimulationConfig.from_json(...)` để đọc cấu hình chung và `config.with_qber_profile(...)` để thay profile. Có thể đổi các tham số khác bằng `dataclasses.replace(config, random_seed=123, batch_size=2048)`. Các script và notebook dùng file cấu hình chung. Constructor Python vẫn hỗ trợ tạo cấu hình mặc định độc lập khi dùng thư viện.
 
 ## Notebook
 
@@ -40,6 +61,8 @@ for batch in ChannelSimulator(config):
 ```
 
 Mỗi `ClickBatch` của một bên chứa mảng `bit` và `basis` của bên đó cùng metadata thời gian. `timing.gate_counter[i]` và `timing.timestamp_s[i]` định danh click ở cùng vị trí. Hai bên dùng chung metadata thời gian công khai và có mảng bit/basis riêng. Khi tích hợp tầng tiếp theo, chuyển trực tiếp từng `ClickBatch` cho bên tương ứng. `SimulatedBatch` là đầu ra nội bộ của simulator, còn `ground_truth` chứa xác suất lỗi đã cấu hình và các lần flip đã sinh.
+
+Có thể tạo `ClickTiming` và `ClickBatch` từ dữ liệu bên ngoài. Các cột là mảng một chiều cùng độ dài, bit và basis nhận giá trị nhị phân, GC và timestamp tăng nghiêm ngặt, timestamp thuộc cửa sổ `[start_time_s, arrival_time_s)`. Simulator tạo sẵn dữ liệu theo hợp đồng này và bỏ qua việc quét lại từng cột trên đường sinh nội bộ. Với phần cứng, Alice và Bob có thể nhận batch khác kích thước hoặc khác thời điểm. Tầng tích hợp sau này cần ghép click theo **session và GC**. `batch_index` phục vụ theo dõi thứ tự batch cục bộ. Sifting sẽ nhận `ClickBatch` tại ranh giới đầu vào.
 
 | Đại lượng | Quy tắc |
 | --- | --- |
@@ -81,9 +104,16 @@ Simulator dùng basis đã giải mã `0 = Z`, `1 = X`. Bảng dưới đối ch
 | Step | `before`, `after`, `at_s` | Dùng `after` từ `at_s` trở đi. |
 | CSV | `file` | Đọc header `time_s,qber` với mốc tăng nghiêm ngặt. Giữ giá trị gần nhất về phía trước trong mỗi khoảng. Trước mốc đầu dùng giá trị đầu và sau mốc cuối giữ giá trị cuối. |
 
-Ví dụ cấu hình Uniform dùng `{"type": "Uniform", "min": 0.01, "max": 0.08, "update_interval_s": 0.25}`. Lịch cập nhật bắt đầu tại 0 s. Mỗi khoảng có một mẫu xác định bởi seed và chỉ số khoảng, độc lập với thứ tự truy vấn, batch size và luồng RNG của kênh. Đường dẫn CSV tương đối tính từ thư mục của file JSON.
+Ví dụ cấu hình Uniform dùng `{"type": "Uniform", "min": 0.01, "max": 0.08, "update_interval_s": 0.25}`. Lịch cập nhật bắt đầu tại 0 s. Mỗi khoảng có một mẫu xác định bởi seed và chỉ số khoảng, độc lập với thứ tự truy vấn, batch size và luồng RNG của kênh. Hai profile Uniform và Gaussian dùng chu kỳ 0,25 s trong bộ cấu hình chung. Đây là giả định mô phỏng và có thể đổi qua `update_interval_s`.
 
-`config.profile(t)` nhận một timestamp hoặc mảng timestamp. Simulator gọi profile trên timestamp của từng click. Configured QBER là xác suất lật bit. Ví dụ dòng lệnh đối chiếu tỷ lệ lỗi quan sát được trên toàn bộ click trùng basis để kiểm chứng offline.
+`config.profile(t)` nhận một timestamp hoặc mảng timestamp. Simulator gọi profile trên timestamp của từng click. Configured QBER là xác suất lật bit của simulator. Observed QBER offline là tỷ lệ bit khác nhau trên toàn bộ click trùng basis trong tập được phân tích. PE-estimated QBER là ước lượng từ mẫu do tầng parameter estimation chọn ở giai đoạn sau.
+
+## Tái lập và giới hạn
+
+- Với cùng cấu hình, seed và phiên bản NumPy, các lần chạy dùng lại luồng ngẫu nhiên của kênh và luồng riêng của QBER. Cùng timestamp cho cùng xác suất QBER dù đổi thứ tự truy vấn hoặc cách đóng gói batch. Đổi acquisition batch size có thể đổi tập timestamp do quy tắc làm tròn số xung và GC step.
+- Khi benchmark sau này, baseline và phương pháp adaptive cần đọc cùng một input trace, bao gồm dữ liệu click của cả hai bên và metadata session. Nếu cần ground truth để chấm điểm offline, giữ nó ở phía đánh giá.
+- Simulation time đi theo số xung. Thời gian chạy thuật toán phải đo riêng bằng đồng hồ thực thi. Mô phỏng hiện dùng số click cố định mỗi batch, lịch click đều theo GC, xác suất phát hiện hiệu dụng và một đồng hồ phiên chung.
+- Phạm vi tương thích hiện tại gồm ngữ nghĩa bit/basis và clock theo xung. Giao diện phần cứng, FIFO, đồng bộ session từ thiết bị, mô hình vật lý chi tiết và các tầng post-processing thuộc các giai đoạn sau.
 
 ## Đối chiếu VeriQloud
 
