@@ -60,6 +60,29 @@ class ClickBatch:
 
 
 @dataclass(frozen=True, eq=False)
+class SiftedBatch:
+    """Aligned bits retained by both parties and their original click timing."""
+
+    alice_bits: NDArray[np.uint8]
+    bob_bits: NDArray[np.uint8]
+    basis: NDArray[np.uint8]
+    alice_timing: ClickTiming
+    bob_timing: ClickTiming
+    available_time_s: float
+    raw_click_count: int
+
+    @property
+    def gate_counter(self) -> NDArray[np.int64]:
+        """The common gate counters for the retained clicks."""
+        return self.alice_timing.gate_counter
+
+    @property
+    def sifted_bit_count(self) -> int:
+        """Number of retained bits per party."""
+        return self.basis.size
+
+
+@dataclass(frozen=True, eq=False)
 class SimulatorGroundTruth:
     """Simulator-only error probabilities and realized Bernoulli flips."""
 

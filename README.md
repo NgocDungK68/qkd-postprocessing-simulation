@@ -1,6 +1,6 @@
-# BB84 Channel Simulator
+# BB84 Channel Simulator và Sifting
 
-Simulator sinh các click BB84 theo batch cho Alice và Bob. Xác suất phát hiện hiệu dụng quyết định số xung cần để thu một batch. Đồng hồ mô phỏng tính từ số xung, nên có thể chạy hết phiên mà không chờ theo thời gian thực.
+Simulator sinh click BB84 theo batch cho Alice và Bob. Sifting giữ các click trùng basis sau khi kiểm tra hai batch đã đồng bộ theo gate counter. Xác suất phát hiện hiệu dụng quyết định số xung cần để thu một batch. Đồng hồ mô phỏng tính từ số xung, nên có thể chạy hết phiên mà không chờ theo thời gian thực.
 
 ## Cài đặt và chạy
 
@@ -25,9 +25,9 @@ Với [cấu hình mặc định](configs/default.json), tốc độ danh địn
 | --- | --- |
 | `configs/default.json` | Cấu hình chạy mặc định, tham chiếu profile Fixed. |
 | `configs/profiles/` | Tám profile JSON và trace CSV mẫu. |
-| `qkd_sim/` | Cấu hình, bộ sinh batch, model dữ liệu và các hàm QBER. |
+| `qkd_sim/` | Cấu hình, bộ sinh batch, model dữ liệu, QBER và sifting. |
 | `examples/simulate.py` | Chạy mô phỏng và in thống kê offline. |
-| `notebooks/` | Notebook 01 kiểm chứng simulator và các notebook dành cho giai đoạn sau. |
+| `notebooks/` | Notebook 01 kiểm chứng simulator, notebook 02 kiểm chứng sifting và các notebook dành cho giai đoạn sau. |
 | `tests/` | Kiểm thử simulator, cấu hình, hợp đồng dữ liệu và profile. |
 
 Để tạo thí nghiệm mới, sao chép `default.json` trong `configs/` và chỉnh `random_seed`, `batch_size`, `pulse_rate_hz`, `detection_probability` hoặc `simulation_duration_s`. Trường `qber_profile` nhận đường dẫn profile JSON hoặc một object inline. Đường dẫn profile tương đối tính từ file cấu hình chính. Trường `file` của profile CSV tính từ thư mục của file JSON khai báo nó. CSV tiếp tục hoạt động sau khi đổi working directory hoặc thay seed bằng `dataclasses.replace`.
@@ -43,10 +43,10 @@ Trong Python, dùng `SimulationConfig.from_json(...)` để đọc cấu hình c
 Sau khi cài nhóm `notebook` bằng lệnh trên, mở JupyterLab từ thư mục gốc trong môi trường ảo đang kích hoạt.
 
 ```bash
-jupyter lab notebooks/01_channel_simulator.ipynb
+jupyter lab notebooks/01_channel_simulator.ipynb notebooks/02_sifting.ipynb
 ```
 
-Chọn kernel Python của môi trường ảo và chạy lần lượt bằng **Shift+Enter**, hoặc chọn **Run → Run All Cells**. Notebook đầu tiên kiểm tra timing, phân phối click, tám profile QBER và khả năng tái lập. Notebook 02–07 giữ chỗ cho các giai đoạn sau.
+Chọn kernel Python của môi trường ảo và chạy lần lượt bằng **Shift+Enter**, hoặc chọn **Run → Run All Cells**. Notebook đầu tiên kiểm tra timing, phân phối click, tám profile QBER và khả năng tái lập. Notebook 02 minh họa dữ liệu trước và sau sifting, phân phối basis, tốc độ bit giữ lại và thời gian xử lý. Notebook 03–07 giữ chỗ cho các giai đoạn sau.
 
 ## Dữ liệu và đồng hồ mô phỏng
 
@@ -62,7 +62,7 @@ for batch in ChannelSimulator(config):
 
 Mỗi `ClickBatch` của một bên chứa mảng `bit` và `basis` của bên đó cùng metadata thời gian. `timing.gate_counter[i]` và `timing.timestamp_s[i]` định danh click ở cùng vị trí. Hai bên dùng chung metadata thời gian công khai và có mảng bit/basis riêng. Khi tích hợp tầng tiếp theo, chuyển trực tiếp từng `ClickBatch` cho bên tương ứng. `SimulatedBatch` là đầu ra nội bộ của simulator, còn `ground_truth` chứa xác suất lỗi đã cấu hình và các lần flip đã sinh.
 
-Có thể tạo `ClickTiming` và `ClickBatch` từ dữ liệu bên ngoài. Các cột là mảng một chiều cùng độ dài, bit và basis nhận giá trị nhị phân, GC và timestamp tăng nghiêm ngặt, timestamp thuộc cửa sổ `[start_time_s, arrival_time_s)`. Simulator tạo sẵn dữ liệu theo hợp đồng này và bỏ qua việc quét lại từng cột trên đường sinh nội bộ. Với phần cứng, Alice và Bob có thể nhận batch khác kích thước hoặc khác thời điểm. Tầng tích hợp sau này cần ghép click theo **session và GC**. `batch_index` phục vụ theo dõi thứ tự batch cục bộ. Sifting sẽ nhận `ClickBatch` tại ranh giới đầu vào.
+Có thể tạo `ClickTiming` và `ClickBatch` từ dữ liệu bên ngoài. Các cột là mảng một chiều cùng độ dài, bit và basis nhận giá trị nhị phân, GC và timestamp tăng nghiêm ngặt, timestamp thuộc cửa sổ `[start_time_s, arrival_time_s)`. Simulator tạo sẵn dữ liệu theo hợp đồng này và bỏ qua việc quét lại từng cột trên đường sinh nội bộ. Với phần cứng, Alice và Bob có thể nhận batch khác kích thước hoặc khác thời điểm. Tầng tích hợp sau này cần ghép click theo **session và GC**. `batch_index` phục vụ theo dõi thứ tự batch cục bộ. Sifting nhận trực tiếp `ClickBatch` của từng bên.
 
 | Đại lượng | Quy tắc |
 | --- | --- |
@@ -89,6 +89,37 @@ Simulator dùng basis đã giải mã `0 = Z`, `1 = X`. Bảng dưới đối ch
 | 2 | (0, Z) | (0, X) |
 | 3 | (1, X) | (1, Z) |
 
+## Sifting
+
+```python
+from qkd_sim import ChannelSimulator, SimulationConfig, sift_batch
+
+config = SimulationConfig.from_json("configs/default.json")
+for batch in ChannelSimulator(config):
+    sifted = sift_batch(batch.alice, batch.bob)
+    print(sifted.raw_click_count, sifted.sifted_bit_count, sifted.available_time_s)
+```
+
+`sift_batch(alice, bob)` xử lý ngay một cặp acquisition batch. Bên gọi cung cấp hai batch thuộc cùng session. Hai dãy GC phải giống nhau cả về độ dài, giá trị và thứ tự, nếu lệch hàm báo `ValueError`. Khi tích hợp phần cứng, bước ghép lại các batch bất đồng bộ diễn ra trước lời gọi này.
+
+Trong mô phỏng, kênh classical được giả định đã xác thực. Alice công bố basis, Bob trả mask vị trí trùng basis và mỗi bên áp dụng mask cho bit cục bộ. Trao đổi được biểu diễn trong bộ nhớ bằng phép so sánh hai cột basis, giữ cả Z và X. Hàm chỉ nhận payload của hai bên, và quyết định giữ click chỉ dựa trên basis sau khi đã kiểm tra GC.
+
+| Trường của `SiftedBatch` | Ý nghĩa |
+| --- | --- |
+| `alice_bits`, `bob_bits` | Hai mảng bit cục bộ sau khi áp dụng mask, giữ nguyên giá trị và thứ tự. |
+| `basis`, `gate_counter` | Basis chung và GC của các click giữ lại. |
+| `alice_timing`, `bob_timing` | Timestamp gốc của từng bên và GC chung, theo thứ tự click. |
+| `available_time_s` | Thời điểm đến muộn hơn của hai batch theo đồng hồ mô phỏng. |
+| `raw_click_count`, `sifted_bit_count` | Số click đầu vào và số bit giữ lại tính trên mỗi bên. Nếu không trùng basis, đầu ra có các cột rỗng. |
+
+`available_time_s` giả định trao đổi basis tức thời trong mô phỏng. Notebook đo thời gian thực thi của hàm bằng `perf_counter_ns` và báo riêng. Sifted key rate trong notebook là số bit giữ lại mỗi bên chia cho thời lượng mô phỏng. Việc xác thực kênh thực tế, độ trễ mạng và các bước sau sifting thuộc phạm vi tích hợp sau này.
+
+### Đối chiếu sifting với VeriQloud
+
+- `applications_on_qline` dùng basis Alice gửi đến và trả danh sách chỉ số trùng basis trong QDS. Hàm QDS làm việc với stream và trạng thái của ứng dụng. Python triển khai lại phép chọn này bằng mask NumPy trên hai `ClickBatch` đã giải mã. [QDS tại `308758f`](https://github.com/Veriqloud/applications_on_qline/blob/308758f15f43285c8e7d05f4fb277e6397aca5bc/Q_digital_signatures/helpers/qkd.py)
+- `kiwi_hw_control` tách GC cùng kết quả đo từ GCR ở Bob và chuyển GC cho Alice ở tầng thu nhận. Sifting Python nhận các GC đã tập hợp và kiểm tra hai dãy khớp chính xác trước khi đối chiếu basis. [GC Bob tại `e7cb8e1`](https://github.com/Veriqloud/kiwi_hw_control/blob/e7cb8e15342779c1ca40b7f06b22f58b6273041e/gc/src/bin/bob.rs#L95) · [GC Alice](https://github.com/Veriqloud/kiwi_hw_control/blob/e7cb8e15342779c1ca40b7f06b22f58b6273041e/gc/src/bin/alice.rs#L60)
+- Repository cũ dùng hàm `sift` nhận byte FIFO, giải mã state index và áp dụng XOR để ra bit Bob. `ClickBatch` đã mang bit/basis giải mã, nên hàm mới giữ nguyên các bit này và bảo toàn GC cùng timestamp. Không có dependency VeriQloud được import khi chạy. [Sifting cũ tại `7fd21ce`](https://github.com/NgocDungK68/qkd-veriqloud-simulation/blob/7fd21cefa90101b968977cfcf6a0a4401587afe5/qline_sim/post_processing/sifting.py#L30)
+
 ## QBER theo thời gian
 
 Đặt một object `qber_profile` trong JSON. Tên trường `type` chọn profile và giá trị tên chấp nhận cả chữ hoa lẫn chữ thường. Các tham số dưới đây dùng tên từ repository cũ. `update_interval_s` là tham số mới và cần khai báo với Uniform hoặc Gaussian. Mặc định dùng Fixed 0,02 từ bộ kịch bản cũ. [Cấu hình kịch bản cũ](https://github.com/NgocDungK68/qkd-veriqloud-simulation/blob/7fd21cefa90101b968977cfcf6a0a4401587afe5/qline_sim/profiles.json)
@@ -113,7 +144,7 @@ Ví dụ cấu hình Uniform dùng `{"type": "Uniform", "min": 0.01, "max": 0.08
 - Với cùng cấu hình, seed và phiên bản NumPy, các lần chạy dùng lại luồng ngẫu nhiên của kênh và luồng riêng của QBER. Cùng timestamp cho cùng xác suất QBER dù đổi thứ tự truy vấn hoặc cách đóng gói batch. Đổi acquisition batch size có thể đổi tập timestamp do quy tắc làm tròn số xung và GC step.
 - Khi benchmark sau này, baseline và phương pháp adaptive cần đọc cùng một input trace, bao gồm dữ liệu click của cả hai bên và metadata session. Nếu cần ground truth để chấm điểm offline, giữ nó ở phía đánh giá.
 - Simulation time đi theo số xung. Thời gian chạy thuật toán phải đo riêng bằng đồng hồ thực thi. Mô phỏng hiện dùng số click cố định mỗi batch, lịch click đều theo GC, xác suất phát hiện hiệu dụng và một đồng hồ phiên chung.
-- Phạm vi tương thích hiện tại gồm ngữ nghĩa bit/basis và clock theo xung. Giao diện phần cứng, FIFO, đồng bộ session từ thiết bị, mô hình vật lý chi tiết và các tầng post-processing thuộc các giai đoạn sau.
+- Phạm vi tương thích hiện tại gồm ngữ nghĩa bit/basis và clock theo xung. Giao diện phần cứng, FIFO, đồng bộ session từ thiết bị, mô hình vật lý chi tiết, PE, EC, EV, PA và adaptive block thuộc các giai đoạn sau.
 
 ## Đối chiếu VeriQloud
 
