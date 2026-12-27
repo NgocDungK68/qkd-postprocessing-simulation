@@ -60,8 +60,8 @@ class ClickBatch:
 
 
 @dataclass(frozen=True, eq=False)
-class SiftedBatch:
-    """Aligned bits retained by both parties and their original click timing."""
+class SiftedBlock:
+    """Aligned sifted positions, independent of acquisition batch boundaries."""
 
     alice_bits: NDArray[np.uint8]
     bob_bits: NDArray[np.uint8]
@@ -69,7 +69,6 @@ class SiftedBatch:
     alice_timing: ClickTiming
     bob_timing: ClickTiming
     available_time_s: float
-    raw_click_count: int
 
     @property
     def gate_counter(self) -> NDArray[np.int64]:
@@ -80,6 +79,13 @@ class SiftedBatch:
     def sifted_bit_count(self) -> int:
         """Number of retained bits per party."""
         return self.basis.size
+
+
+@dataclass(frozen=True, eq=False)
+class SiftedBatch(SiftedBlock):
+    """Sifted positions from one pair of acquisition batches."""
+
+    raw_click_count: int
 
 
 @dataclass(frozen=True, eq=False)
